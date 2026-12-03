@@ -1,6 +1,7 @@
 """list.csv の指定で URL 帯と QR コードを dist へ書き出す。
 
 画像ありの行は img の画像へ重ねる。画像なしの行は帯と QR だけを出力する。
+URL テキストなしの行は、画像ありなら右下に QR だけ、画像なしなら QR そのものを出力する。
 """
 
 from __future__ import annotations
@@ -230,6 +231,22 @@ def compose(
     return canvas
 
 
+def compose_qr(source: Image.Image, url: str) -> Image.Image:
+    """QR を元画像の右下へ載せる。URL 帯は付けない。
+
+    QR が画像の高さに収まらないときは、上へ透明な領域を足して切れないようにする。
+    出力の幅は元画像と同じにする。
+    """
+    src = source.convert("RGBA")
+    qr_image = make_qr(url)
+    qr_y = src.height - qr_image.height
+    origin_y = min(0, qr_y)
+    canvas = Image.new("RGBA", (src.width, src.height - origin_y), (0, 0, 0, 0))
+    canvas.paste(src, (0, -origin_y), src)
+    paste_clipped(canvas, qr_image, src.width - qr_image.width, qr_y - origin_y)
+    return canvas
+
+
 def compose_plain(url: str, font: ImageFont.FreeTypeFont) -> Image.Image:
     """元画像なしで、URL 帯を QR の左隣かつ下端揃えで置く。
 
@@ -271,14 +288,14 @@ def process_row(
     dist_dir: Path,
 ) -> bool:
     """1行を処理する。成功かスキップなら True、失敗なら False。"""
-    if len(row) != 3:
+    if len(row) != 4:
         print(
-            f"行 {line_no}: 列は画像の有無,名前,URLの3つです",
+            f"行 {line_no}: 列は画像の有無,名前,URL,URLテキストの有無の4つです",
             file=sys.stderr,
         )
         return False
 
-    has_image_text, filename, url = (cell.strip() for cell in row)
+    has_image_text, filename, url, show_url_text = (cell.strip() for cell in row)
     has_image_key = has_image_text.lower()
     if has_image_key not in {"true", "false"}:
         print(
@@ -287,6 +304,14 @@ def process_row(
         )
         return False
     has_image = has_image_key == "true"
+    show_url_key = show_url_text.lower()
+    if show_url_key not in {"true", "false"}:
+        print(
+            f"行 {line_no}: URLテキストの有無は true か false です: {show_url_text}",
+            file=sys.stderr,
+        )
+        return False
+    show_url = show_url_key == "true"
     if not valid_filename(filename):
         print(f"行 {line_no}: ファイル名にパスは使えません: {filename}", file=sys.stderr)
         return False
@@ -308,9 +333,14 @@ def process_row(
             print(f"行 {line_no}: 画像がありません: {source_path}", file=sys.stderr)
             return False
         with Image.open(source_path) as source:
-            result = compose(source, url, font)
-    else:
+            if show_url:
+                result = compose(source, url, font)
+            else:
+                result = compose_qr(source, url)
+    elif show_url:
         result = compose_plain(url, font)
+    else:
+        result = make_qr(url)
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     result.save(dest_path, "PNG")
